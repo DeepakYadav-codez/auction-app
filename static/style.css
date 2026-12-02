@@ -193,3 +193,22 @@ button.danger-btn{background:var(--ball);color:#fff}
 .card.danger{border-color:rgba(214,64,58,.45)}
 input[type=file]{padding:9px;width:100%}
 input[type=file]::file-selector-button{margin-right:12px;padding:6px 12px;border:0;border-radius:8px;background:var(--gold);color:#241a00;font-weight:700;cursor:pointer}
+
+/* ---------- live sync ---------- */
+nav{flex-wrap:wrap}
+.bump{animation:bump .45s ease-out}
+@keyframes bump{0%{transform:scale(1)}40%{transform:scale(1.18);color:var(--gold2)}100%{transform:scale(1)}}
+.stage{text-align:center;border-radius:20px;padding:34px 20px;margin-bottom:18px;border:1px solid rgba(242,182,50,.35);
+  background:linear-gradient(135deg,rgba(242,182,50,.16),rgba(26,74,62,.55) 60%)}
+.stagename{margin:4px 0;font:900 clamp(3rem,12vw,6.5rem)/.95 var(--display)}
+.stagebid{font:900 clamp(4.5rem,22vw,10rem)/1 var(--display);color:var(--gold);text-shadow:0 0 50px rgba(242,182,50,.45);margin:8px 0}
+.stagebid em{font-size:.3em;font-style:normal;margin-left:8px;color:var(--gold2)}
+.leader{font-size:1.4rem;margin:0}.leader b{color:var(--ok)}
+.teamgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.tcard{display:flex;flex-direction:column;gap:2px;padding:14px;border-radius:14px;background:rgba(26,74,62,.5);border:2px solid var(--line)}
+.tcard b{font:800 1.3rem var(--display)} .tcard span{color:var(--gold);font-weight:700}
+.tcard.lead{border-color:var(--ok);box-shadow:0 0 24px rgba(61,220,151,.25)}
+.eventbanner{position:sticky;top:70px;z-index:6;margin-bottom:14px;padding:16px 20px;border-radius:14px;text-align:center;
+  font:900 clamp(1.5rem,6vw,2.6rem)/1.1 var(--display);animation:drop .5s cubic-bezier(.2,.9,.3,1.2)}
+.eventbanner.sold{background:var(--ok);color:#06251a}
+.eventbanner.unsold{background:var(--ball);color:#fff}

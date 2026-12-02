@@ -1,11 +1,14 @@
-# Player Auction + Match Scorecard (Flask + SQLite)
+# Player Auction + Match Scorecard (Flask)
 
     pip install -r requirements.txt
     python app.py
 
 Open http://127.0.0.1:5000
 
-Flow: Teams -> Players -> Live Auction -> Matches (ball-by-ball scoring) -> Leaders -> Data.
-Data page: Excel and PDF downloads, backup/restore, import players from CSV/Excel, new season.
-Settings (MAX_SQUAD, currency label UNIT) are at the top of app.py.
-Deploy: Render Web Service, build `pip install -r requirements.txt`, start `gunicorn app:app`.
+Pages: Dashboard, Teams, Players, Matches, Leaders, Data, Watch (audience screen), Live auction.
+Live sync: bids and results are stored on the server; other devices update by polling.
+
+Deploy (Render Web Service):
+  build   pip install -r requirements.txt
+  start   gunicorn app:app --workers 2 --threads 4
+  env     SECRET_KEY=<long random text>, DATABASE_URL=<Neon/Postgres connection string>

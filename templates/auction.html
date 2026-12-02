@@ -10,7 +10,8 @@
   </section>
 {% else %}
 <section class="card center">
-  <p class="muted">{{ left }} player(s) left in this round</p>
+  <p class="muted"><span id="left">{{ left }}</span> player(s) left in this round ·
+    <a href="{{ url_for('watch') }}" target="_blank">open the audience screen</a></p>
   <h2 class="big">{{ player.name }}</h2>
   <p class="muted">{{ player.role }} · Base price {{ player.base_price }}{{ UNIT }}</p>
 
@@ -26,10 +27,11 @@
   </div>
 
   <div class="teambtns" id="teambtns"></div>
+  <p class="muted small" id="msg"></p>
 
   <div class="row center-row">
-    <form method="post" action="{{ url_for('sell', pid=player.id) }}" id="sellform">
-      <input type="hidden" name="team_id" id="f_team"><input type="hidden" name="price" id="f_price">
+    <form method="post" action="{{ url_for('sell', pid=player.id) }}">
+      <input type="hidden" name="live" value="1">
       <button id="sellbtn" disabled>🔨 SOLD</button>
     </form>
     <form method="post" action="{{ url_for('unsold', pid=player.id) }}"><button class="secondary">Unsold</button></form>
@@ -38,33 +40,56 @@
 </section>
 
 <script>
-const base = {{ player.base_price }};
-const teams = {{ team_data|tojson }};
-const maxSquad = {{ MAX_SQUAD }};
-let bid = base, leader = null;
+const PID = {{ player.id }}, maxSquad = {{ MAX_SQUAD }}, UNIT = {{ UNIT|tojson }};
 const $ = id => document.getElementById(id);
+let S = null, lastKey = '', lastBid = null;
 
-function render() {
-  $('bid').textContent = bid;
-  $('leader').textContent = leader ? 'Leading: ' + teams.find(t => t.id === leader).name : 'No bids yet';
-  $('f_team').value = leader || ''; $('f_price').value = bid;
-  $('sellbtn').disabled = !leader;
+function apply(s) {
+  if (!s.player || s.player.id !== PID) { location.reload(); return; }   // someone else sold / changed player
+  S = s;
+  $('left').textContent = s.left;
+  if (lastBid !== s.bid) {
+    $('bid').textContent = s.bid;
+    $('bid').classList.remove('bump'); void $('bid').offsetWidth; $('bid').classList.add('bump');
+    lastBid = s.bid;
+  }
+  $('leader').textContent = s.leader_id ? 'Leading: ' + s.leader_name : 'No bids yet';
+  $('sellbtn').disabled = !s.leader_id;
   const inc = parseFloat($('inc').value);
+  const key = JSON.stringify([s.bid, s.leader_id, s.teams, inc]);
+  if (key === lastKey) return;
+  lastKey = key;
   $('teambtns').innerHTML = '';
-  teams.forEach(t => {
-    const next = leader === null ? bid : Math.round((bid + inc) * 100) / 100;
+  s.teams.forEach(t => {
+    const next = s.leader_id === null ? s.bid : Math.round((s.bid + inc) * 100) / 100;
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'team' + (t.id === leader ? ' lead' : '');
-    b.innerHTML = '<b>' + t.name + '</b><small>Purse ' + t.remaining + '{{ UNIT }} · ' + t.count + '/' + maxSquad + '</small><span>Bid ' + next + '{{ UNIT }}</span>';
-    b.disabled = t.id === leader || next > t.remaining || t.count >= maxSquad;
-    b.onclick = () => { bid = next; leader = t.id; render(); };
+    b.className = 'team' + (t.id === s.leader_id ? ' lead' : '');
+    b.innerHTML = '<b>' + t.name + '</b><small>Purse ' + t.remaining + UNIT + ' · ' + t.count + '/' + maxSquad + '</small><span>Bid ' + next + UNIT + '</span>';
+    b.disabled = t.id === s.leader_id || next > t.remaining || t.count >= maxSquad;
+    b.onclick = () => placeBid(t.id);
     $('teambtns').appendChild(b);
   });
 }
-$('inc').onchange = render;
-$('resetbid').onclick = () => { bid = base; leader = null; render(); };
-render();
+
+async function post(url, data) {
+  const r = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                              body: new URLSearchParams(data)});
+  return r.json();
+}
+async function placeBid(teamId) {
+  const j = await post('{{ url_for("auction_bid") }}', {team_id: teamId, inc: $('inc').value});
+  $('msg').textContent = j.error || '';
+  if (j.state) apply(j.state);
+}
+$('resetbid').onclick = async () => { const j = await post('{{ url_for("auction_bid_reset") }}', {}); $('msg').textContent = ''; if (j.state) { lastKey = ''; apply(j.state); } };
+$('inc').onchange = () => { lastKey = ''; if (S) apply(S); };
+
+async function poll() {
+  if (document.hidden) return;
+  try { apply(await (await fetch('{{ url_for("api_auction") }}', {cache: 'no-store'})).json()); } catch (e) {}
+}
+poll(); setInterval(poll, 1500);
 </script>
 {% endif %}
 {% endblock %}

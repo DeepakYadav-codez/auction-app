@@ -20,6 +20,7 @@
     <a href="{{ url_for('matches') }}">Matches</a>
     <a href="{{ url_for('leaders') }}">Leaders</a>
     <a href="{{ url_for('data_hub') }}">Data</a>
+    <a href="{{ url_for('watch') }}">Watch</a>
     <a href="{{ url_for('auction') }}" class="live"><span class="dot"></span>Live auction</a>
   </nav>
 </header>
@@ -31,9 +32,8 @@
 </main>
 <canvas id="confetti" aria-hidden="true"></canvas>
 <script>
-// ---- confetti burst when a player is sold ----
-(function () {
-  if (!document.querySelector('[data-sold]')) return;
+// ---- confetti burst (used when a player is sold) ----
+function burst() {
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   const c = document.getElementById('confetti'), x = c.getContext('2d');
   c.width = innerWidth; c.height = innerHeight;
@@ -54,7 +54,29 @@
     });
     if (++t < 200) requestAnimationFrame(tick); else x.clearRect(0, 0, c.width, c.height);
   })();
+}
+if (document.querySelector('[data-sold]')) burst();
+</script>
+{% if request.endpoint in ['dashboard','teams','players','matches','leaders','match_view','match_scorecard'] %}
+<script>
+// ---- auto-refresh: reload this page when anything changed on the server ----
+(function () {
+  let base = null;
+  async function check() {
+    if (document.hidden) return;
+    try {
+      const j = await (await fetch('{{ url_for("api_version") }}', {cache: 'no-store'})).json();
+      if (base === null) { base = j.v; return; }
+      if (j.v === base) return;
+      const a = document.activeElement;
+      const busy = a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName);
+      if (!busy && !document.querySelector('details[open]')) location.reload();
+    } catch (e) { /* offline: try again next time */ }
+  }
+  check();
+  setInterval(check, 3000);
 })();
 </script>
+{% endif %}
 </body>
 </html>

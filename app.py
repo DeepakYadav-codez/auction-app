@@ -4,14 +4,20 @@ import os
 from datetime import date, datetime
 from flask import (Flask, render_template, request, redirect, url_for, flash, abort,
                    send_file)
+from flask import jsonify
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import case, func
 from sqlalchemy.types import TypeDecorator, Float
 
 import cricket
 import exports
 
 app = Flask(__name__)
-app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///auction.db"
+db_url = os.environ.get("DATABASE_URL", "sqlite:///auction.db")
+if db_url.startswith("postgres://"):
+    db_url = db_url.replace("postgres://", "postgresql://", 1)
+app.config["SQLALCHEMY_DATABASE_URI"] = db_url
+app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle": 280}
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-this-secret")
 app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024   # uploads up to 5 MB
 db = SQLAlchemy(app)
@@ -121,6 +127,16 @@ class Ball(db.Model):
     fielder = db.Column(db.String(40))
 
 
+class AuctionState(db.Model):
+    """One row (id=1): the live bid everybody sees."""
+    id = db.Column(db.Integer, primary_key=True)
+    player_id = db.Column(db.Integer)
+    bid = db.Column(Money)
+    leader_id = db.Column(db.Integer)
+    event_no = db.Column(db.Integer, default=0)
+    event_text = db.Column(db.String(200))
+
+
 with app.app_context():
     db.create_all()
 
@@ -206,23 +222,21 @@ def delete_player(pid):
 
 @app.route("/auction")
 def auction():
-    pid = request.args.get("player", type=int)
-    player = db.session.get(Player, pid) if pid else None
-    if not player or player.status == "sold":
-        player = Player.query.filter_by(status="available").order_by(Player.id).first()
+    player = current_player()
     teams = Team.query.order_by(Team.name).all()
-    team_data = [dict(id=t.id, name=t.name, remaining=t.remaining, count=len(t.players))
-                 for t in teams]
     left = Player.query.filter_by(status="available").count()
-    return render_template("auction.html", player=player, teams=teams,
-                           team_data=team_data, left=left)
+    return render_template("auction.html", player=player, teams=teams, left=left)
 
 
 @app.post("/auction/sell/<int:pid>")
 def sell(pid):
     p = db.session.get(Player, pid)
-    t = db.session.get(Team, request.form.get("team_id", type=int) or 0)
+    team_id = request.form.get("team_id", type=int) or 0
     price = round(request.form.get("price", type=float) or 0, 2)
+    st = auction_state()
+    if request.form.get("live") and p and st.player_id == p.id and st.leader_id:
+        team_id, price = st.leader_id, st.bid
+    t = db.session.get(Team, team_id)
     if not p or not t:
         flash("Pick a team to sell to.", "error")
     elif p.status == "sold":
@@ -238,6 +252,8 @@ def sell(pid):
         t.remaining = round(t.remaining - price, 2)
         db.session.commit()
         flash(f"SOLD! {p.name} to {t.name} for {fmt(price)}{UNIT}", "ok")
+        announce(f"SOLD! {p.name} to {t.name} for {fmt(price)}{UNIT}")
+        db.session.commit()
     return redirect(url_for("auction"))
 
 
@@ -246,6 +262,7 @@ def unsold(pid):
     p = db.session.get(Player, pid)
     if p and p.status == "available":
         p.status = "unsold"
+        announce(f"{p.name} went unsold")
         db.session.commit()
         flash(f"{p.name} went unsold.", "ok")
     return redirect(url_for("auction"))
@@ -259,6 +276,7 @@ def undo(pid):
     elif p and p.status == "sold":
         p.team.remaining = round(p.team.remaining + p.sold_price, 2)
         p.status, p.sold_price, p.team_id = "available", None, None
+        auction_state().player_id = None
         db.session.commit()
         flash(f"Sale of {p.name} undone.", "ok")
     return redirect(request.referrer or url_for("dashboard"))
@@ -267,6 +285,7 @@ def undo(pid):
 @app.post("/auction/reauction")
 def reauction():
     n = Player.query.filter_by(status="unsold").update({"status": "available"})
+    auction_state().player_id = None
     db.session.commit()
     flash(f"{n} unsold player(s) moved back into the auction.", "ok")
     return redirect(url_for("auction"))
@@ -696,6 +715,12 @@ def backup_restore():
             cols = {c.name for c in model.__table__.columns}
             for row in data[key]:
                 db.session.add(model(**{k: v for k, v in row.items() if k in cols}))
+        AuctionState.query.update({"player_id": None})
+        if db.engine.dialect.name == "postgresql":
+            for tbl in ("team", "player", "match", "match_player", "innings", "ball"):
+                db.session.execute(db.text(
+                    f"SELECT setval(pg_get_serial_sequence('\"{tbl}\"', 'id'), "
+                    f"COALESCE((SELECT MAX(id) FROM \"{tbl}\"), 0) + 1, false)"))
         db.session.commit()
         flash(f"Backup restored: {len(data['teams'])} teams, {len(data['players'])} players, "
               f"{len(data['matches'])} matches.", "ok")
@@ -754,6 +779,7 @@ def season_new():
         return redirect(url_for("data_hub"))
     for model in (Ball, Innings, MatchPlayer, Match):
         model.query.delete()
+    auction_state().player_id = None
     if request.form.get("mode") == "wipe":
         Player.query.delete()
         Team.query.delete()
@@ -766,6 +792,124 @@ def season_new():
         flash("New season started: teams kept, players back in the pool, matches cleared.", "ok")
     db.session.commit()
     return redirect(url_for("data_hub"))
+
+
+
+# ======================= LIVE SYNC (shared bid, watch screen) =======================
+
+def auction_state():
+    st = db.session.get(AuctionState, 1)
+    if st is None:
+        st = AuctionState(id=1, event_no=0, event_text="")
+        db.session.add(st)
+        db.session.flush()
+    return st
+
+
+def current_player():
+    return Player.query.filter_by(status="available").order_by(Player.id).first()
+
+
+def live_bid(st, p):
+    """Bid and leader for the player on the block. Starts fresh when the player changes."""
+    if p is None:
+        return None, None
+    if st.player_id != p.id:
+        st.player_id, st.bid, st.leader_id = p.id, p.base_price, None
+    return st.bid, st.leader_id
+
+
+def announce(text):
+    st = auction_state()
+    st.event_no = (st.event_no or 0) + 1
+    st.event_text = text
+    st.player_id = None          # next player starts fresh
+
+
+def state_payload():
+    p = current_player()
+    st = auction_state()
+    bid, leader = live_bid(st, p)
+    leader_team = db.session.get(Team, leader) if leader else None
+    return dict(
+        player=dict(id=p.id, name=p.name, role=p.role or "", base=p.base_price) if p else None,
+        bid=bid, leader_id=leader, leader_name=leader_team.name if leader_team else None,
+        left=Player.query.filter_by(status="available").count(),
+        teams=[dict(id=t.id, name=t.name, remaining=t.remaining, count=len(t.players))
+               for t in Team.query.order_by(Team.name)],
+        event_no=st.event_no or 0, event_text=st.event_text or "", unit=UNIT)
+
+
+def data_version():
+    q = db.session.query
+    num_ = lambda col: func.coalesce(func.sum(col), 0)
+    rows = [
+        q(func.count(Team.id), num_(Team.remaining)).one(),
+        q(func.count(Player.id), num_(Player.sold_price), func.count(Player.sold_price),
+          num_(case((Player.status == "unsold", 1), else_=0))).one(),
+        q(func.count(Ball.id), func.coalesce(func.max(Ball.id), 0), num_(Ball.runs_bat + Ball.extra_runs),
+          num_(case((Ball.is_wicket, 1), else_=0))).one(),
+        q(func.count(Match.id), num_(Match.current_innings),
+          num_(case((Match.status == "finished", 1), else_=0)),
+          num_(case((Match.status == "live", 1), else_=0))).one(),
+        q(func.count(Innings.id), num_(Innings.striker_id), num_(Innings.non_striker_id),
+          num_(Innings.bowler_id), num_(case((Innings.done, 1), else_=0))).one(),
+        q(func.coalesce(func.max(AuctionState.event_no), 0)).one(),
+    ]
+    return "|".join(",".join(str(x) for x in r) for r in rows)
+
+
+@app.route("/api/version")
+def api_version():
+    return jsonify(v=data_version())
+
+
+@app.route("/api/auction")
+def api_auction():
+    payload = state_payload()
+    db.session.commit()
+    return jsonify(payload)
+
+
+@app.post("/auction/bid")
+def auction_bid():
+    p = current_player()
+    st = auction_state()
+    bid, leader = live_bid(st, p)
+    team = db.session.get(Team, request.form.get("team_id", type=int) or 0)
+    inc = request.form.get("inc", type=float) or 0
+    if not p or not team:
+        return jsonify(error="No player on the block or team not found."), 400
+    if leader is not None and not 0 < inc <= 100:
+        return jsonify(error="Choose a valid increment."), 400
+    new = bid if leader is None else round(bid + inc, 2)
+    if team.id == leader:
+        err = f"{team.name} is already leading."
+    elif new > team.remaining:
+        err = f"{team.name} doesn't have enough budget."
+    elif len(team.players) >= MAX_SQUAD:
+        err = f"{team.name} already has a full squad."
+    else:
+        st.bid, st.leader_id = new, team.id
+        db.session.commit()
+        return jsonify(state=state_payload())
+    db.session.commit()
+    return jsonify(error=err, state=state_payload()), 400
+
+
+@app.post("/auction/bid-reset")
+def auction_bid_reset():
+    st = auction_state()
+    st.player_id = None
+    db.session.flush()
+    payload = state_payload()
+    db.session.commit()
+    return jsonify(state=payload)
+
+
+@app.route("/watch")
+def watch():
+    return render_template("watch.html")
 
 
 if __name__ == "__main__":

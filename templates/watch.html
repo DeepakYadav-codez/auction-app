@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block content %}
+<div id="banner" class="eventbanner" hidden></div>
+<section class="stage" id="stage">
+  <p class="muted">Connecting…</p>
+</section>
+<section class="teamgrid" id="teams"></section>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let lastEvent = null, lastBid = null, lastPlayer = null, hideTimer = null;
+
+function render(s) {
+  const U = s.unit;
+  if (lastEvent !== null && s.event_no !== lastEvent && s.event_text) {
+    const b = $('banner');
+    b.textContent = s.event_text; b.hidden = false;
+    b.className = 'eventbanner ' + (s.event_text.startsWith('SOLD') ? 'sold' : 'unsold');
+    if (s.event_text.startsWith('SOLD')) burst();
+    clearTimeout(hideTimer); hideTimer = setTimeout(() => b.hidden = true, 8000);
+  }
+  lastEvent = s.event_no;
+
+  if (!s.player) {
+    $('stage').innerHTML = '<p class="kicker">Auction</p><h2 class="stagename">No player on the block</h2><p class="muted">Waiting for the next player…</p>';
+  } else {
+    const changed = lastBid !== null && (lastBid !== s.bid || lastPlayer !== s.player.id);
+    $('stage').innerHTML =
+      '<p class="kicker">On the block · ' + s.left + ' left</p>' +
+      '<h2 class="stagename">' + esc(s.player.name) + '</h2>' +
+      '<p class="muted">' + esc(s.player.role) + ' · Base ' + s.player.base + U + '</p>' +
+      '<div class="stagebid ' + (changed ? 'bump' : '') + '">' + s.bid + '<em>' + U + '</em></div>' +
+      '<p class="leader">' + (s.leader_name ? 'Leading: <b>' + esc(s.leader_name) + '</b>' : 'Waiting for the first bid') + '</p>';
+    lastBid = s.bid; lastPlayer = s.player.id;
+  }
+  $('teams').innerHTML = s.teams.map(t =>
+    '<div class="tcard' + (t.id === s.leader_id ? ' lead' : '') + '"><b>' + esc(t.name) + '</b>' +
+    '<span>' + t.remaining + U + ' left</span><small>' + t.count + ' players</small></div>').join('');
+}
+
+async function poll() {
+  if (document.hidden) return;
+  try { render(await (await fetch('{{ url_for("api_auction") }}', {cache: 'no-store'})).json()); } catch (e) {}
+}
+poll(); setInterval(poll, 1500);
+</script>
+{% endblock %}
