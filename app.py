@@ -14,8 +14,10 @@ import exports
 
 app = Flask(__name__)
 db_url = os.environ.get("DATABASE_URL", "sqlite:///auction.db")
-if db_url.startswith("postgres://"):
-    db_url = db_url.replace("postgres://", "postgresql://", 1)
+for _prefix in ("postgres://", "postgresql://"):
+    if db_url.startswith(_prefix):          # use the psycopg2 driver we install
+        db_url = "postgresql+psycopg2://" + db_url[len(_prefix):]
+        break
 app.config["SQLALCHEMY_DATABASE_URI"] = db_url
 app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {"pool_pre_ping": True, "pool_recycle": 280}
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "change-this-secret")
@@ -138,7 +140,11 @@ class AuctionState(db.Model):
 
 
 with app.app_context():
-    db.create_all()
+    try:
+        db.create_all()
+    except Exception:           # two workers starting together: the other one made the tables
+        db.session.rollback()
+        db.create_all()
 
 
 @app.context_processor
